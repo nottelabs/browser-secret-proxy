@@ -47,16 +47,41 @@ FUZZTIME ?= 20s
 # The fuzzing engine itself sometimes ends a run with "context deadline
 # exceeded" and writes no input. A target that fails that way runs once
 # more; a failure that writes an input to testdata/fuzz does not.
+fuzz: SHELL := /bin/bash
 fuzz: ## Run each fuzz target for FUZZTIME (default 20s)
-	@for file in $$(grep -rl --include='*_test.go' '^func Fuzz' cmd internal | sort); do \
+	@run_fuzz() { \
+	  if [ "$$dir/$$target" != "./internal/hostmatch/FuzzNew" ] || [ -z "$${FUZZ_DIAGNOSTICS_DIR:-}" ]; then \
+	    go test -run='^$$' -fuzz="^$$target\$$" -fuzztime=$(FUZZTIME) "$$dir"; return $$?; \
+	  fi; \
+	  attempt=$$((attempt + 1)); \
+	  mkdir -p "$$FUZZ_DIAGNOSTICS_DIR"; \
+	  log="$$FUZZ_DIAGNOSTICS_DIR/attempt-$$attempt.log"; \
+	  metadata="$$FUZZ_DIAGNOSTICS_DIR/attempt-$$attempt.metadata"; \
+	  { \
+	    printf 'package=github.com/nottelabs/browser-secret-proxy/internal/hostmatch\ntarget=FuzzNew\nattempt=%s\n' "$$attempt"; \
+	    printf 'command=go test -run=^$$ -fuzz=^FuzzNew$$ -fuzztime=%s ./internal/hostmatch\n' '$(FUZZTIME)'; \
+	    printf 'diagnostics=fuzzdebug=1; log tail limited to 1048576 bytes\n'; \
+	    go version; go env -json GOVERSION GOOS GOARCH GOTOOLCHAIN CGO_ENABLED; \
+	  } > "$$metadata"; \
+	  GODEBUG="$${GODEBUG:+$$GODEBUG,}fuzzdebug=1" \
+	    go test -run='^$$' -fuzz="^$$target\$$" -fuzztime=$(FUZZTIME) "$$dir" 2>&1 | tail -c 1048576 > "$$log"; \
+	  result=$${PIPESTATUS[0]}; \
+	  printf 'exit_status=%s\n' "$$result" >> "$$metadata"; \
+	  cat "$$log"; \
+	  if [ "$$result" -eq 0 ]; then rm -f "$$log" "$$metadata"; \
+	  else touch "$$FUZZ_DIAGNOSTICS_DIR/failed"; fi; \
+	  return "$$result"; \
+	}; \
+	for file in $$(grep -rl --include='*_test.go' '^func Fuzz' cmd internal | sort); do \
 	  dir=./$$(dirname $$file); \
 	  for target in $$(sed -n 's/^func \(Fuzz[A-Za-z0-9_]*\)(.*/\1/p' $$file); do \
+	    attempt=0; \
 	    echo "fuzzing $$target in $$dir"; \
 	    inputs=$$(ls $$dir/testdata/fuzz/$$target 2>/dev/null | wc -l); \
-	    go test -run='^$$' -fuzz="^$$target\$$" -fuzztime=$(FUZZTIME) $$dir && continue; \
+	    run_fuzz && continue; \
 	    [ "$$(ls $$dir/testdata/fuzz/$$target 2>/dev/null | wc -l)" = "$$inputs" ] || exit 1; \
 	    echo "$$target failed without writing an input; running it again"; \
-	    go test -run='^$$' -fuzz="^$$target\$$" -fuzztime=$(FUZZTIME) $$dir || exit 1; \
+	    run_fuzz || exit 1; \
 	  done; \
 	done
 
