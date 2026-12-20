@@ -186,6 +186,50 @@ func TestMalformedRequestHeadsAreAnswered502(t *testing.T) {
 	}
 }
 
+// A request's :path must be in origin form, or "*" on an OPTIONS request: a
+// server could read an absolute :path as naming another host than the
+// :authority the relay checked. Any other :path, or none, is answered 502
+// and never sent, with or without a stand-in; origin-form and OPTIONS *
+// requests go through.
+func TestPathMustBeOriginForm(t *testing.T) {
+	path := func(value string) hpack.HeaderField { return hpack.HeaderField{Name: ":path", Value: value} }
+	head := func(method string, extra ...hpack.HeaderField) []hpack.HeaderField {
+		return append([]hpack.HeaderField{
+			{Name: ":method", Value: method},
+			{Name: ":authority", Value: "allowed.test"},
+			{Name: ":scheme", Value: "https"},
+		}, extra...)
+	}
+	for name, fields := range map[string][]hpack.HeaderField{
+		"absolute :path to another host":  head("GET", path("https://evil.test/?k=tok_standin")),
+		"absolute :path, no stand-in":     head("GET", path("https://evil.test/")),
+		"absolute :path to the same host": head("GET", path("https://allowed.test/?k=tok_standin")),
+		"authority-form :path":            head("GET", path("evil.test:443")),
+		"relative :path":                  head("GET", path("api?k=tok_standin")),
+		"empty :path":                     head("GET", path("")),
+		"no :path":                        head("GET", hpack.HeaderField{Name: "x-token", Value: "tok_standin"}),
+		"* on a GET":                      head("GET", path("*")),
+		"* with a query on OPTIONS":       head("OPTIONS", path("*?k=tok_standin")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.clientSend(Frame{Type: FrameHeaders, Flags: FlagEndHeaders | FlagEndStream, Stream: 1, Payload: h.clientBlock(fields...)})
+			h.expect(h.toClient, "client", isBadGateway(1))
+			h.quiet(h.toServer, 50*time.Millisecond, func(f Frame) bool { return f.Type == FrameHeaders || f.Type == FrameData })
+		})
+	}
+	for name, fields := range map[string][]hpack.HeaderField{
+		"origin-form :path": head("GET", path("/api?k=1")),
+		"OPTIONS *":         head("OPTIONS", path("*")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.clientSend(Frame{Type: FrameHeaders, Flags: FlagEndHeaders | FlagEndStream, Stream: 1, Payload: h.clientBlock(fields...)})
+			h.expect(h.toServer, "server", isType(FrameHeaders))
+		})
+	}
+}
+
 // Every CONNECT, an extended CONNECT for a WebSocket (RFC 8441) included, is
 // answered 502 before any swap and never sent: nothing in the server's 2xx
 // to it shows whether a tunnel or a catch-all handler answered, and either
