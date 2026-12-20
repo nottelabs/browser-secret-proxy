@@ -48,7 +48,7 @@ var responseFraming = map[string]bool{
 // transfer-coding other than chunked; a partial response (206); or a real
 // value in a framing header or in the status line outside its reason
 // phrase.
-func maskHead(head []byte, status int, method string, switched bool, length int64, chunked bool, m *mask.Masker) ([]byte, maskPlan, error) {
+func maskHead(head []byte, status int, method string, switched bool, length int64, m *mask.Masker) ([]byte, maskPlan, error) {
 	lines := splitLines(head)
 	var encodings, transferCodings []string
 	contentType := ""
@@ -75,8 +75,11 @@ func maskHead(head []byte, status int, method string, switched bool, length int6
 	if status == 206 {
 		return nil, maskPlan{}, fmt.Errorf("%w: a partial response", errUnmaskable)
 	}
+	// The framing is read from the codings parsed here, which are the ones
+	// checked below and forwarded, not taken on trust from the caller.
+	inChunked := len(transferCodings) > 0 && isChunked(transferCodings[len(transferCodings)-1])
 	p := maskPlan{context: mask.ContextOf(contentType)}
-	bodiless := switched || method == "HEAD" || status == 204 || status == 304 || status < 200 || (!chunked && length == 0)
+	bodiless := switched || method == "HEAD" || status == 204 || status == 304 || status < 200 || (!inChunked && length == 0)
 	p.hasBody = !bodiless
 	enc, err := mask.ParseEncoding(encodings)
 	if err != nil && !switched && status >= 200 {
@@ -88,11 +91,11 @@ func maskHead(head []byte, status int, method string, switched bool, length int6
 			return nil, p, fmt.Errorf("%w: a transfer-coding other than chunked", errUnmaskable)
 		}
 		p.decode = enc
-		p.inChunked = chunked
-		p.closeDelimited = !chunked && length < 0
+		p.inChunked = inChunked
+		p.closeDelimited = !inChunked && length < 0
 		p.length = length
 		p.keepFraming = enc == "" && m.SameLength(p.context)
-		p.outChunked = chunked || (!p.closeDelimited && !p.keepFraming)
+		p.outChunked = inChunked || (!p.closeDelimited && !p.keepFraming)
 	}
 	// The coding is dropped on bodiless responses too, so a 304 or HEAD
 	// cannot restore it on a cached copy that was decoded.

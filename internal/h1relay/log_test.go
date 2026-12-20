@@ -30,17 +30,17 @@ func (b *logBuffer) String() string {
 // Transfer-Encoding gets the response refused, and the refusal's log line
 // does not quote it.
 func TestRefusedCodingsAreNotLogged(t *testing.T) {
-	for _, header := range []string{
-		"Content-Encoding: " + realCard,
-		"Content-Encoding: gzip, " + realCard,
-		"Transfer-Encoding: x" + realCard + ", chunked",
+	for header, body := range map[string]string{
+		"Content-Encoding: " + realCard:                 "Content-Length: 2\r\n\r\nok",
+		"Content-Encoding: gzip, " + realCard:           "Content-Length: 2\r\n\r\nok",
+		"Transfer-Encoding: x" + realCard + ", chunked": "\r\n2\r\nok\r\n0\r\n\r\n",
 	} {
 		t.Run(header, func(t *testing.T) {
 			logs := &logBuffer{}
 			o := maskedOptions(t, true)
 			o.Logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 			got := rawRoundTrip(t, o, "GET / HTTP/1.1\r\nHost: allowed.test\r\n\r\n",
-				"HTTP/1.1 200 OK\r\n"+header+"\r\nContent-Length: 2\r\n\r\nok")
+				"HTTP/1.1 200 OK\r\n"+header+"\r\n"+body)
 			if !strings.HasPrefix(got, "HTTP/1.1 502 ") || strings.Contains(got, realCard) {
 				t.Fatalf("client got %q", got)
 			}
