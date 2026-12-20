@@ -749,12 +749,21 @@ host.
   decrypted, to an internal address is answered `403` and nothing is
   dialed. Internal means loopback, private (RFC 1918, `fc00::/7`),
   link-local (`169.254.0.0/16`, where cloud metadata services live, and
-  `fe80::/10`), unspecified (`0.0.0.0/8`, `::`), multicast and shared
-  (`100.64.0.0/10`), also in IPv4-mapped (`::ffff:127.0.0.1`) or
-  IPv4-compatible (`::127.0.0.1`) form. The proxy resolves a name once,
-  refuses it when any of its addresses is internal, and connects to the
-  addresses it checked, never to the name, so a second DNS answer cannot
-  redirect the connection. The name still goes in SNI and `Host`. A host
+  `fe80::/10`), unspecified (`0.0.0.0/8`, `::`), multicast, shared
+  (`100.64.0.0/10`), benchmarking (`198.18.0.0/15`), reserved
+  (`240.0.0.0/4`, broadcast included) and site-local (`fec0::/10`), also in
+  IPv4-mapped (`::ffff:127.0.0.1`), IPv4-compatible (`::127.0.0.1`),
+  IPv4-translated (`::ffff:0:127.0.0.1`) or NAT64 well-known prefix
+  (`64:ff9b::127.0.0.1`) form, so a public address behind NAT64 stays
+  reachable. Addresses that tunnel to an IPv4 address the proxy cannot
+  judge are refused whatever that address: local-use NAT64
+  (`64:ff9b:1::/48`), 6to4 (`2002::/16`) and Teredo (`2001::/32`). A NAT64
+  gateway that uses a prefix of its own rather than `64:ff9b::/96` is not
+  recognized: its addresses are judged as plain IPv6, so on such a network
+  the check does not cover IPv4 destinations reached through it. The proxy
+  resolves a name once, refuses it when any of its addresses is internal,
+  and connects to the addresses it checked, never to the name, so a second
+  DNS answer cannot redirect the connection. The name still goes in SNI and `Host`. A host
   that ends in a number but is not a standard IP address (`127.1`,
   `2130706433`) is refused too. `-allow-private-destinations` turns this
   check off.

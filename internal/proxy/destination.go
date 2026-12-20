@@ -24,14 +24,55 @@ func (e *destinationError) Error() string {
 // and by some cloud providers for internal services.
 var sharedAddressSpace = netip.MustParsePrefix("100.64.0.0/10")
 
+// embeddedIPv4Prefixes are IPv6 prefixes whose last 32 bits are an IPv4
+// address that a translator on the path reaches: the NAT64 well-known
+// prefix (RFC 6052) and IPv4-translated addresses (RFC 2765, SIIT). Such
+// an address is judged by its IPv4 address, so a public one stays
+// reachable. A NAT64 gateway with a prefix of its own (a network-specific
+// prefix) is not recognized.
+var embeddedIPv4Prefixes = []netip.Prefix{
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("::ffff:0:0:0/96"),
+}
+
+// blockedPrefixes are refused outright: IPv6 ranges that carry an IPv4
+// address the proxy cannot judge from the IPv6 address alone, and IPv4 and
+// IPv6 ranges that are never a public destination.
+var blockedPrefixes = []struct {
+	prefix netip.Prefix
+	reason string
+}{
+	// Local-use NAT64 (RFC 8215): the IPv4 address may sit anywhere in
+	// the address, depending on the prefix length the network chose.
+	{netip.MustParsePrefix("64:ff9b:1::/48"), "local-use NAT64"},
+	// 6to4 (RFC 3056) and Teredo (RFC 4380) tunnel to an IPv4 address
+	// held in the address.
+	{netip.MustParsePrefix("2002::/16"), "6to4"},
+	{netip.MustParsePrefix("2001::/32"), "Teredo"},
+	{netip.MustParsePrefix("198.18.0.0/15"), "benchmarking"},
+	{netip.MustParsePrefix("255.255.255.255/32"), "broadcast"},
+	{netip.MustParsePrefix("240.0.0.0/4"), "reserved"},
+	// Site-local (RFC 3879): deprecated, but still routed inside some
+	// networks.
+	{netip.MustParsePrefix("fec0::/10"), "site-local"},
+}
+
 // blockedReason names the kind of internal address addr is, or returns ""
-// for an address the proxy may dial. IPv4-mapped (::ffff:a.b.c.d) and
-// IPv4-compatible (::a.b.c.d) addresses are judged by their IPv4 address.
+// for an address the proxy may dial. IPv4-mapped (::ffff:a.b.c.d),
+// IPv4-compatible (::a.b.c.d), IPv4-translated (::ffff:0:a.b.c.d) and NAT64
+// (64:ff9b::a.b.c.d) addresses are judged by their IPv4 address.
 func blockedReason(addr netip.Addr) string {
 	addr = addr.WithZone("")
 	if addr.Is6() && !addr.Is4In6() && addr != netip.IPv6Unspecified() && addr != netip.IPv6Loopback() {
 		if b := addr.As16(); [12]byte(b[:12]) == [12]byte{} {
 			addr = netip.AddrFrom4([4]byte(b[12:]))
+		}
+	}
+	for _, prefix := range embeddedIPv4Prefixes {
+		if prefix.Contains(addr) {
+			b := addr.As16()
+			addr = netip.AddrFrom4([4]byte(b[12:]))
+			break
 		}
 	}
 	addr = addr.Unmap()
@@ -48,6 +89,11 @@ func blockedReason(addr netip.Addr) string {
 		return "multicast"
 	case sharedAddressSpace.Contains(addr):
 		return "shared (CGNAT)"
+	}
+	for _, b := range blockedPrefixes {
+		if b.prefix.Contains(addr) {
+			return b.reason
+		}
 	}
 	return ""
 }
