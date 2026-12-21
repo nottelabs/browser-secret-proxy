@@ -75,6 +75,8 @@ jobs:
           cache-dependency-path: go.sum
       - run: go mod download
       - run: make fuzz FUZZTIME=20s
+        env:
+          FUZZ_DIAGNOSTICS_DIR: ${{ runner.temp }}/fuzznew-diagnostics
       - name: Print failing inputs
         if: failure()
         run: |
@@ -82,6 +84,59 @@ jobs:
             echo "== $file"
             cat "$file"
           done
+      - name: Collect FuzzNew failure evidence
+        id: fuzz-evidence
+        if: always()
+        env:
+          FUZZ_DIAGNOSTICS_DIR: ${{ runner.temp }}/fuzznew-diagnostics
+        shell: python
+        run: |
+          import os
+          import pathlib
+          import re
+          import shutil
+          import subprocess
+
+          source = pathlib.Path(os.environ["FUZZ_DIAGNOSTICS_DIR"])
+          if not (source / "failed").is_file():
+              raise SystemExit(0)
+          destination = source / "upload"
+          destination.mkdir()
+          cache, goroot = subprocess.check_output(["go", "env", "GOCACHE", "GOROOT"], text=True).splitlines()
+          roots = [os.environ["GITHUB_WORKSPACE"], os.environ["RUNNER_TEMP"], os.environ["HOME"], cache, goroot]
+          for filename in ("attempt-1.log", "attempt-1.metadata", "attempt-2.log", "attempt-2.metadata"):
+              path = source / filename
+              if path.is_file() and not path.is_symlink():
+                  text = path.read_text(errors="replace")
+                  for root in sorted(set(roots), key=len, reverse=True):
+                      if root:
+                          text = text.replace(root, "<runner-path>")
+                  (destination / filename).write_text(text)
+
+          # Only this public, synthetic-input target's regular corpus files.
+          # Never upload the whole cache, another target, or symlinked content.
+          cache = pathlib.Path(cache)
+          for label, corpus in (
+              ("cache", cache / "fuzz/github.com/nottelabs/browser-secret-proxy/internal/hostmatch/FuzzNew"),
+              ("failures", pathlib.Path("internal/hostmatch/testdata/fuzz/FuzzNew")),
+          ):
+              if not corpus.is_dir() or any(path.is_symlink() for path in (corpus, *corpus.parents)):
+                  continue
+              output = destination / label
+              output.mkdir()
+              for path in corpus.iterdir():
+                  if re.fullmatch(r"[0-9a-f]{16,64}", path.name) and path.is_file() and not path.is_symlink():
+                      shutil.copyfile(path, output / path.name)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write("present=true\n")
+      - name: Upload FuzzNew failure evidence
+        if: always() && steps.fuzz-evidence.outputs.present == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzznew-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fuzznew-diagnostics/upload/
+          retention-days: 7
+          if-no-files-found: error
 
   lint:
     name: golangci-lint
