@@ -13,6 +13,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
@@ -563,7 +564,25 @@ func rebuild(upConn net.Conn, host string, recordVersion uint16, message []byte,
 	if err := clienthello.Compare(original, copied); err != nil {
 		return nil, &ReplayError{Reason: err.Error()}
 	}
+	preferHybridKeyShare(uconn.HandshakeState.State13.KeyShareKeys)
 	return uconn, nil
+}
+
+// preferHybridKeyShare works around uTLS v1.8.2, which keeps one classical
+// key besides the X25519MLKEM768 keys and, when the server picks
+// X25519MLKEM768, first checks the server's X25519 half against that
+// classical key. A ClientHello whose classical key share is not X25519 (Go
+// 1.26.12 sends X25519MLKEM768 and P-384) then fails every handshake with a
+// server that supports ML-KEM. Using the hybrid's X25519 key as the classical
+// key makes that check pass; a server that picks the other classical group
+// instead still fails the handshake, and the client gets a 502.
+func preferHybridKeyShare(keys *utls.KeySharePrivateKeys) {
+	if keys == nil || keys.Mlkem == nil || keys.MlkemEcdhe == nil || keys.Ecdhe == nil {
+		return
+	}
+	if keys.Ecdhe.Curve() != ecdh.X25519() {
+		keys.Ecdhe = keys.MlkemEcdhe
+	}
 }
 
 // failClient tells the client why its connection failed: it completes the

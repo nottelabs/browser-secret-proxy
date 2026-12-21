@@ -506,6 +506,46 @@ func TestUnreplayableClientHelloFailsLoudly(t *testing.T) {
 	}
 }
 
+// A ClientHello whose key shares are X25519MLKEM768 and P-384, as Go 1.26.12
+// sends, is replayed to a destination that picks X25519MLKEM768. uTLS v1.8.2
+// failed that handshake with "invalid server key share"; see
+// preferHybridKeyShare.
+func TestHybridKeyShareBesideANonX25519KeyShare(t *testing.T) {
+	dest := startDestination(t, allowedHost, []string{"http/1.1"}, respondOK)
+	p := startProxy(t, mapDialer{allowedHost + ":443": dest.addr}, dest.ca, nil)
+
+	conn, resp := connect(t, p.addr, allowedHost+":443", "")
+	_ = resp.Body.Close()
+	uconn := utls.UClient(conn, &utls.Config{ServerName: allowedHost, RootCAs: p.ca}, utls.HelloCustom)
+	err := uconn.ApplyPreset(&utls.ClientHelloSpec{
+		TLSVersMin:         utls.VersionTLS12,
+		TLSVersMax:         utls.VersionTLS13,
+		CipherSuites:       []uint16{utls.TLS_AES_128_GCM_SHA256, utls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256},
+		CompressionMethods: []byte{0},
+		Extensions: []utls.TLSExtension{
+			&utls.SNIExtension{},
+			&utls.SupportedCurvesExtension{Curves: []utls.CurveID{utls.X25519MLKEM768, utls.CurveP384, utls.X25519}},
+			&utls.SupportedPointsExtension{SupportedPoints: []byte{0}},
+			&utls.SignatureAlgorithmsExtension{SupportedSignatureAlgorithms: []utls.SignatureScheme{utls.ECDSAWithP256AndSHA256, utls.PSSWithSHA256}},
+			&utls.ALPNExtension{AlpnProtocols: []string{"http/1.1"}},
+			&utls.KeyShareExtension{KeyShares: []utls.KeyShare{{Group: utls.X25519MLKEM768}, {Group: utls.CurveP384}}},
+			&utls.SupportedVersionsExtension{Versions: []uint16{utls.VersionTLS13, utls.VersionTLS12}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := uconn.BuildHandshakeState(); err != nil {
+		t.Fatal(err)
+	}
+	// The test client is uTLS as well and needs the same workaround.
+	preferHybridKeyShare(uconn.HandshakeState.State13.KeyShareKeys)
+	if err := uconn.Handshake(); err != nil {
+		t.Fatalf("handshake: %v", err)
+	}
+	getOK(t, uconn, allowedHost)
+}
+
 func TestProxyAuthentication(t *testing.T) {
 	dest := startDestination(t, otherHost, []string{"http/1.1"}, respondOK)
 	p := startProxy(t, mapDialer{otherHost + ":443": dest.addr}, dest.ca, func(c *Config) {
