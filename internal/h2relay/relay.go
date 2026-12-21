@@ -1342,8 +1342,15 @@ func (r *relay) onHeaders(clientID uint32, flags uint8, priority *Priority, bloc
 // never learns that the server supports extended CONNECT (clientSettings),
 // so a browser opens its WebSockets over HTTP/1.1, where only a 101 opens
 // one.
+//
+// Any other request needs a :path in origin form ("/..."), or "*" for an
+// OPTIONS request (RFC 9113 8.3.1). A server may read an absolute :path
+// ("https://host/...") as naming its own host, which :authority, the field
+// checked, would not show, and the stand-ins swapped into it would go
+// there.
 func requestHead(fields []hpack.HeaderField) (method string, authorities []string, err error) {
-	methodFields, authorityFields, hostFields, protocolFields, uppercase := 0, 0, 0, 0, ""
+	methodFields, authorityFields, hostFields, protocolFields, pathFields, uppercase := 0, 0, 0, 0, 0, ""
+	path := ""
 	pseudo, badPseudo, regular := map[string]bool{}, "", false
 	malformed, hasMalformed := malformedValue(fields)
 	for _, f := range fields {
@@ -1375,6 +1382,9 @@ func requestHead(fields []hpack.HeaderField) (method string, authorities []strin
 			hostFields++
 		case ":protocol":
 			protocolFields++
+		case ":path":
+			path = f.Value
+			pathFields++
 		}
 	}
 	switch {
@@ -1388,6 +1398,10 @@ func requestHead(fields []hpack.HeaderField) (method string, authorities []strin
 		err = fmt.Errorf("%w: more than one :method field", scope.ErrRefused)
 	case strings.EqualFold(method, "CONNECT") || protocolFields > 0:
 		err = fmt.Errorf("%w: a CONNECT or :protocol, which would open a tunnel", scope.ErrRefused)
+	case pathFields == 0:
+		err = fmt.Errorf("%w: no :path field", scope.ErrRefused)
+	case !strings.HasPrefix(path, "/") && (path != "*" || method != "OPTIONS"):
+		err = fmt.Errorf("%w: a :path not in origin form", scope.ErrRefused)
 	case hasMalformed:
 		err = fmt.Errorf("%w: field %q has a malformed value", scope.ErrRefused, malformed)
 	}

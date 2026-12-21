@@ -719,7 +719,8 @@ host.
   query, fragment or whitespace, or a port that is not a number. Over
   HTTP/2, a header name with uppercase letters is refused the same way, and
   so is a pseudo-header that is repeated (two `:method` fields), unknown, or
-  after a regular field.
+  after a regular field, and a request without a `:path` or whose `:path`
+  is not in origin form (`/...`; `*` only on `OPTIONS`).
   Over HTTP/1.1, so is a request whose body a server could frame
   differently, or whose head it could split into other lines (RFC 9112):
   `Transfer-Encoding` with `Content-Length`, a `Transfer-Encoding` other
