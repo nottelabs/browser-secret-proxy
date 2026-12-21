@@ -448,7 +448,10 @@ logged. Calls to an `http` resolver do not use the parent.
 A `CONNECT` to an internal address (loopback, private, link-local such as
 `169.254.169.254`, `100.64.0.0/10`) is refused with `403`, so a browser
 cannot use the proxy to reach your network. Through `-upstream-proxy`,
-only destinations given as IP addresses are checked.
+only destinations given as IP addresses are checked. IPv4 addresses
+behind the NAT64 well-known prefix `64:ff9b::/96` are checked as IPv4; a
+NAT64 gateway with a prefix of its own is not recognized, so on such a
+network an internal IPv4 address reached through it is not refused.
 `-allow-private-destinations` turns the check off, for tests against a
 local destination.
 

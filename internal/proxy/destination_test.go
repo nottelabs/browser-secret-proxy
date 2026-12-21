@@ -58,6 +58,39 @@ func TestBlockedReason(t *testing.T) {
 		"::1.1.1.1":              "",
 		"2606:4700:4700::1111":   "",
 		"2001:db8::1":            "",
+		// NAT64 and IPv4-translated addresses are judged by their
+		// IPv4 address.
+		"64:ff9b::127.0.0.1":       "loopback",
+		"64:ff9b::a9fe:a9fe":       "link-local",
+		"64:ff9b::10.0.0.1":        "private",
+		"64:ff9b::100.64.0.1":      "shared (CGNAT)",
+		"64:ff9b::0.0.0.0":         "unspecified",
+		"64:ff9b::8.8.8.8":         "",
+		"::ffff:0:127.0.0.1":       "loopback",
+		"::ffff:0:169.254.169.254": "link-local",
+		"::ffff:0:8.8.8.8":         "",
+		// Tunnels whose IPv4 address the proxy does not judge.
+		"64:ff9b:1::1":        "local-use NAT64",
+		"64:ff9b:1:7f00:1::":  "local-use NAT64",
+		"2002:7f00:1::1":      "6to4",
+		"2002:808:808::1":     "6to4",
+		"2001:0:4136:e378::1": "Teredo",
+		"2001::1":             "Teredo",
+		"198.18.0.1":          "benchmarking",
+		"198.19.255.255":      "benchmarking",
+		"::ffff:198.18.0.1":   "benchmarking",
+		"240.0.0.1":           "reserved",
+		"255.255.255.254":     "reserved",
+		"255.255.255.255":     "broadcast",
+		"fec0::1":             "site-local",
+		"feff::1":             "site-local",
+		"198.17.255.255":      "",
+		"198.20.0.0":          "",
+		"239.255.255.255":     "multicast",
+		"2001:1::1":           "",
+		"2003::1":             "",
+		"64:ff9b:2::1":        "",
+		"::ffff:1:7f00:1":     "",
 	} {
 		if got := blockedReason(netip.MustParseAddr(addr)); got != want {
 			t.Errorf("blockedReason(%s) = %q, want %q", addr, got, want)
@@ -110,9 +143,23 @@ var blockedCases = []struct {
 	{target: "2130706433:443"},
 	{target: "127.1:443"},
 	{target: "0x7f.0.0.1:443"},
+	{target: "[64:ff9b::7f00:1]:443"},
+	{target: "[64:ff9b::a9fe:a9fe]:80"},
+	{target: "[::ffff:0:a9fe:a9fe]:80"},
+	{target: "[64:ff9b:1::a9fe:a9fe]:80"},
+	{target: "[2002:a9fe:a9fe::1]:80"},
+	{target: "[2001:0:4136:e378::1]:443"},
+	{target: "198.18.0.1:443"},
+	{target: "255.255.255.255:443"},
+	{target: "[fec0::1]:443"},
 	{target: "localhost:443", ips: []string{"127.0.0.1", "::1"}},
 	{target: otherHost + ":443", ips: []string{"10.20.30.40"}},
 	{target: allowedHost + ":443", ips: []string{"169.254.169.254"}},
+	{target: otherHost + ":443", ips: []string{"64:ff9b::a9fe:a9fe"}},
+	{target: otherHost + ":443", ips: []string{"::ffff:0:7f00:1"}},
+	{target: otherHost + ":443", ips: []string{"2002:7f00:1::1"}},
+	{target: otherHost + ":443", ips: []string{"2001:0:4136:e378::1"}},
+	{target: otherHost + ":443", ips: []string{"240.0.0.1"}},
 	// One internal address is enough: the proxy does not pick the
 	// public one, since a second lookup could answer differently.
 	{target: allowedHost + ":443", ips: []string{"203.0.113.7", "127.0.0.1"}},
@@ -308,6 +355,34 @@ func TestDestinationIsDialedAtTheCheckedAddress(t *testing.T) {
 			}
 			if n := lookup.count(host); n != 1 {
 				t.Fatalf("%d lookups", n)
+			}
+		})
+	}
+}
+
+// A public IPv4 destination behind the NAT64 well-known prefix stays
+// reachable, by name and as an IP literal, and is dialed at its NAT64
+// address.
+func TestNAT64PublicDestinationIsDialed(t *testing.T) {
+	const nat64 = "64:ff9b::cb00:7107" // 203.0.113.7
+	for _, target := range []string{otherHost + ":443", "[" + nat64 + "]:443"} {
+		t.Run(target, func(t *testing.T) {
+			dest := startDestination(t, otherHost, []string{"http/1.1"}, respondOK)
+			lookup := &fakeLookup{answers: map[string][]string{otherHost: {nat64}}}
+			dialer := &recordingDialer{routes: mapDialer{"[" + nat64 + "]:443": dest.addr}}
+			p := startProxy(t, nil, dest.ca, func(c *Config) {
+				c.Dialer = dialer
+				c.AllowPrivateDestinations = false
+				c.lookup = lookup.lookup
+			})
+			conn, resp := connect(t, p.addr, target, "")
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("CONNECT answered %s", resp.Status)
+			}
+			_ = conn.Close()
+			if got := dialer.dialed(); len(got) != 1 || got[0] != "["+nat64+"]:443" {
+				t.Fatalf("dialed %v", got)
 			}
 		})
 	}
