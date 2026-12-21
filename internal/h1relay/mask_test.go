@@ -7,6 +7,7 @@ import (
 	"compress/zlib"
 	"io"
 	"net/http"
+	"net/http/httputil"
 	"strings"
 	"testing"
 	"time"
@@ -115,6 +116,30 @@ func TestValueSplitAcrossChunks(t *testing.T) {
 		}
 		if resp.Trailer.Get("X-Sum") != tokenSIn {
 			t.Fatalf("split %d: trailer %q", split, resp.Trailer.Get("X-Sum"))
+		}
+	}
+}
+
+// A chunked response whose Transfer-Encoding has empty list elements, or an
+// empty second header, is still read as chunked, and a value split across
+// its chunks is masked: the relay never masks the raw chunk framing.
+func TestValueSplitAcrossChunksWithEmptyCodings(t *testing.T) {
+	text := "a=" + realToken + "&b=" + realCard
+	for _, te := range []string{"Transfer-Encoding: chunked,", "Transfer-Encoding: chunked\r\nTransfer-Encoding: "} {
+		for split := 1; split < len(text); split++ {
+			raw := "HTTP/1.1 200 OK\r\n" + te + "\r\n\r\n" + chunk(text[:split]) + chunk(text[split:]) + "0\r\n\r\n"
+			got := rawRoundTrip(t, maskedOptions(t, false), "GET / HTTP/1.1\r\nHost: allowed.test\r\n\r\n", raw)
+			_, body, ok := strings.Cut(got, "\r\n\r\n")
+			if !ok || !strings.HasPrefix(got, "HTTP/1.1 200 ") {
+				t.Fatalf("%q, split %d: client got %q", te, split, got)
+			}
+			decoded, err := io.ReadAll(httputil.NewChunkedReader(strings.NewReader(body)))
+			if err != nil {
+				t.Fatalf("%q, split %d: %v in %q", te, split, err, body)
+			}
+			if want := "a=" + tokenSIn + "&b=" + cardSIn; string(decoded) != want {
+				t.Fatalf("%q, split %d: body %q, want %q", te, split, decoded, want)
+			}
 		}
 	}
 }

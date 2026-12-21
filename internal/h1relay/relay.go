@@ -823,7 +823,7 @@ func responses(br *bufio.Reader, client io.Writer, queue <-chan *exchange, progr
 		masker := opts.Session.Masker()
 		var plan maskPlan
 		if masker != nil {
-			head, plan, err = maskHead(head, status, current.method, switched, length, chunked, masker)
+			head, plan, err = maskHead(head, status, current.method, switched, length, masker)
 			if err != nil {
 				opts.Logger.Warn("refusing a response that cannot be masked", "status", status, "reason", err.Error())
 				body := "secret-proxy: the response cannot be masked\n"
@@ -889,17 +889,22 @@ var errUnclearResponse = errors.New("unclear response head")
 // bytes, the status code, the content length (-1 when absent) and whether
 // the body is chunked. It returns errUnclearResponse for a status line with
 // a bare CR or NUL, a header line that checkFieldLine refuses, a
-// Content-Length that is not a decimal number, or a Transfer-Encoding on a
-// response that is not HTTP/1.1: only SP and HTAB may surround a
-// Content-Length, and the coding name chunked is matched in ASCII only, as a
-// client matches them. A client ignores Transfer-Encoding before HTTP/1.1
+// Content-Length that is not a decimal number, more than one Content-Length,
+// Transfer-Encoding with Content-Length, a Transfer-Encoding with no coding,
+// or a Transfer-Encoding on a response that is not HTTP/1.1: only SP and
+// HTAB may surround a Content-Length, and the coding name chunked is matched
+// in ASCII only, as a client matches them. The codings of every
+// Transfer-Encoding header form one list (RFC 9110 5.3), empty elements
+// skipped (RFC 9110 5.6.1), and the body is chunked when chunked is the last
+// of them. A client ignores Transfer-Encoding before HTTP/1.1
 // and reads such a body to the close, so the relay would find the next
 // response where the client sees body (RFC 9112 6.1: the framing is
 // faulty).
 func readResponseHead(br *bufio.Reader) (head []byte, status int, length int64, chunked bool, err error) {
 	length = -1
 	var version string
-	encoded := false
+	var codings []string
+	encoded, lengths := false, 0
 	for {
 		line, err := readRawLine(br, maxHeadBytes-len(head))
 		if err != nil {
@@ -925,9 +930,17 @@ func readResponseHead(br *bufio.Reader) (head []byte, status int, length int64, 
 			continue
 		}
 		if text == "" {
-			if encoded && version != "HTTP/1.1" {
+			switch {
+			case encoded && version != "HTTP/1.1":
 				return nil, 0, 0, false, fmt.Errorf("%w: Transfer-Encoding on a response that is not HTTP/1.1", errUnclearResponse)
+			case encoded && lengths > 0:
+				return nil, 0, 0, false, fmt.Errorf("%w: both Transfer-Encoding and Content-Length", errUnclearResponse)
+			case lengths > 1:
+				return nil, 0, 0, false, fmt.Errorf("%w: more than one Content-Length", errUnclearResponse)
+			case encoded && len(codings) == 0:
+				return nil, 0, 0, false, fmt.Errorf("%w: a Transfer-Encoding with no coding", errUnclearResponse)
 			}
+			chunked = len(codings) > 0 && isChunked(codings[len(codings)-1])
 			return head, status, length, chunked, nil
 		}
 		if err := checkFieldLine(text); err != nil {
@@ -937,6 +950,7 @@ func readResponseHead(br *bufio.Reader) (head []byte, status int, length int64, 
 		value = trimOWS(value)
 		switch strings.ToLower(name) {
 		case "content-length":
+			lengths++
 			if !isDigits(value) {
 				return nil, 0, 0, false, fmt.Errorf("%w: an invalid Content-Length", errUnclearResponse)
 			}
@@ -945,8 +959,11 @@ func readResponseHead(br *bufio.Reader) (head []byte, status int, length int64, 
 			}
 		case "transfer-encoding":
 			encoded = true
-			codings := strings.Split(value, ",")
-			chunked = isChunked(trimOWS(codings[len(codings)-1]))
+			for _, c := range strings.Split(value, ",") {
+				if c = trimOWS(c); c != "" {
+					codings = append(codings, c)
+				}
+			}
 		}
 	}
 }

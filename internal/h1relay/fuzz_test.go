@@ -219,6 +219,8 @@ func FuzzResponses(f *testing.F) {
 		"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 20\r\n\r\n\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00",
 		"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\nsk_live_real_secret_value",
 		"HTTP/1.1 200 OK\r\nX-A: 1\r\n folded\r\nContent-Length: 0\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked,\r\n\r\n6\r\nsk_liv\r\n13\r\ne_real_secret_value\r\n0\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: \r\n\r\n6\r\nsk_liv\r\n13\r\ne_real_secret_value\r\n0\r\n\r\n",
 	} {
 		f.Add(false, []byte(s))
 		f.Add(true, []byte(s))
@@ -259,6 +261,9 @@ func FuzzReadResponseHead(f *testing.F) {
 		"HTTP/1.1 204 No Content\nServer: x\n\n",
 		"HTTP/1.0 302 Found\r\nLocation: /x\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n",
 		"HTTP/1.1 999\r\nTransfer-Encoding: gzip, chunked\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked,\r\n\r\n0\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: \r\n\r\n0\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n0\r\n\r\n",
 	} {
 		f.Add([]byte(s))
 	}
