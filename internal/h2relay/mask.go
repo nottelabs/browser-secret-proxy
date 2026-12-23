@@ -552,10 +552,14 @@ func (r *relay) writeClientHeaders(clientID uint32, fields []hpack.HeaderField, 
 }
 
 // refuseResponse answers a response that cannot be masked with a 502 of the
-// relay's own, or resets the client's stream when the client already got the
-// final head, and resets the server's stream.
+// relay's own and resets the server's stream. When the client already got
+// the final head (refused trailers), a 502 can no longer replace it, so both
+// streams are reset as for a malformed response.
 func (r *relay) refuseResponse(s *stream, rs *respState, serverDone, headSent bool, cause error) error {
 	r.opts.Logger.Warn("refusing a response that cannot be masked", "stream", s.clientID, "reason", cause.Error())
+	if headSent {
+		return r.resetMalformed(s, rs, 0, serverDone)
+	}
 	r.mu.Lock()
 	r.endRespLocked(rs)
 	if !serverDone {
@@ -565,11 +569,7 @@ func (r *relay) refuseResponse(s *stream, rs *respState, serverDone, headSent bo
 		r.forgetResetLocked(s)
 	}
 	r.mu.Unlock()
-	answer := Frame{Type: FrameHeaders, Flags: FlagEndHeaders | FlagEndStream, Stream: s.clientID, Payload: badGatewayBlock}
-	if headSent {
-		answer = Frame{Type: FrameRSTStream, Stream: s.clientID, Payload: binary.BigEndian.AppendUint32(nil, errCodeInternal)}
-	}
-	if err := r.writeClient(answer); err != nil {
+	if err := r.writeClient(Frame{Type: FrameHeaders, Flags: FlagEndHeaders | FlagEndStream, Stream: s.clientID, Payload: badGatewayBlock}); err != nil {
 		return err
 	}
 	if serverDone {
