@@ -158,6 +158,8 @@ func FuzzRequests(f *testing.F) {
 		// request of its own.
 		"POST / HTTP/1.1\r\nHost: allowed.test\r\nX: a\r\n Content-Length: 35\r\n\r\nGET / HTTP/1.1\r\nHost: evil.test\r\n\r\n",
 		"POST / HTTP/1.1\r\nHost: allowed.test\r\nContent-Length : 35\r\n\r\nGET / HTTP/1.1\r\nHost: evil.test\r\n\r\n",
+		// HEAD in another case, which net/http reads as another method.
+		"head / HTTP/1.1\r\nHost: allowed.test\r\nContent-Length: 35\r\n\r\nGET / HTTP/1.1\r\nHost: evil.test\r\n\r\n",
 	} {
 		f.Add([]byte(s))
 	}
@@ -221,6 +223,9 @@ func FuzzResponses(f *testing.F) {
 		"HTTP/1.1 200 OK\r\nX-A: 1\r\n folded\r\nContent-Length: 0\r\n\r\n",
 		"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked,\r\n\r\n6\r\nsk_liv\r\n13\r\ne_real_secret_value\r\n0\r\n\r\n",
 		"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: \r\n\r\n6\r\nsk_liv\r\n13\r\ne_real_secret_value\r\n0\r\n\r\n",
+		// Real values in a header name and a trailer name.
+		"HTTP/1.1 200 OK\r\nsk_live_real_secret_value: 1\r\nContent-Length: 0\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\nX-sk_live_real_secret_value: 1\r\n\r\n",
 	} {
 		f.Add(false, []byte(s))
 		f.Add(true, []byte(s))

@@ -6,6 +6,19 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- An HTTP/1.1 request line that a server could read differently from the
+  proxy is refused with `502` before anything is sent: a method that is not
+  a token, `HEAD` in another case, an empty target or one holding whitespace,
+  and a version other than `HTTP/1.1` or `HTTP/1.0`. Before, `head` was sent
+  as written but framed as `HEAD`, so a server that answered it with a body
+  had that body read as the next response head. Other methods still go as
+  written.
+- A real value in a response header or trailer name, HTTP/1.1 or HTTP/2, or
+  in an HTTP/2 pseudo-header refuses the response. Names are not masked, so
+  before, such a value reached the client.
+
 ## [0.1.0] - 2026-11-06
 
 First release.

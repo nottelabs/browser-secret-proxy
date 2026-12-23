@@ -374,6 +374,9 @@ func TestUnmaskableResponsesAreRefused(t *testing.T) {
 		// Malformed in HTTP/2 (RFC 9113 8.2.1), and not recognized as the
 		// content-encoding, so the body would pass undecoded.
 		"upper-case name": {field(":status", "200"), field("Content-Encoding", "gzip")},
+		// Names are not masked, so a real value in one is refused.
+		"real value in a field name":             {field(":status", "200"), field("x-"+realToken, "1")},
+		"same-length real value in a field name": {field(":status", "200"), field(realCard, "1")},
 	}
 	for name, fields := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -613,4 +616,33 @@ func TestFirstWindowUpdateIsForwardedUnchanged(t *testing.T) {
 	if f.Stream != 0 || binary.BigEndian.Uint32(f.Payload) != 15663105 {
 		t.Fatalf("server got WINDOW_UPDATE %d on %d", binary.BigEndian.Uint32(f.Payload), f.Stream)
 	}
+}
+
+// A real value in the field names of an interim head or of the trailers
+// never reaches the client: names are not masked, so the response is
+// refused.
+func TestRealValueInAFieldNameIsRefused(t *testing.T) {
+	t.Run("interim", func(t *testing.T) {
+		h := newHarness(t, masking(t, false))
+		c := newClientView(h)
+		id := get(h, 1)
+		h.serverSend(status(h, id, false, field(":status", "103"), field("x-"+realToken, "1")))
+		if head := c.readHead(1); head[":status"] != "502" {
+			t.Fatalf("client got %v", head)
+		}
+	})
+	t.Run("trailers", func(t *testing.T) {
+		h := newHarness(t, masking(t, false))
+		c := newClientView(h)
+		id := get(h, 1)
+		h.serverSend(status(h, id, false, field(":status", "200")), data(id, "ok", false))
+		h.serverSend(Frame{Type: FrameHeaders, Flags: FlagEndHeaders | FlagEndStream, Stream: id,
+			Payload: h.serverBlock(field("x-"+realToken, "1"))})
+		resp := c.read(1, true)
+		for name := range resp.trailers {
+			if strings.Contains(name, realToken) {
+				t.Fatalf("client got trailer %q", name)
+			}
+		}
+	})
 }

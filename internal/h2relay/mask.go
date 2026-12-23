@@ -647,12 +647,19 @@ func maskResponseHead(fields []hpack.HeaderField, status, method string, ends bo
 
 // maskFields masks the values of every field but pseudo-headers and
 // content-length. It returns errUnmaskable when a stand-in would put a line
-// break or NUL into a value, or for a real value in content-length, which
-// frames the message and is kept as it is, as HTTP/1.1 does.
+// break or NUL into a value, for a real value in content-length, which
+// frames the message and is kept as it is, as HTTP/1.1 does, and for a real
+// value in a field name or a pseudo-header, which are not masked.
 func maskFields(fields []hpack.HeaderField, m *mask.Masker) ([]hpack.HeaderField, error) {
 	for i := range fields {
 		f := &fields[i]
+		if m.String(mask.Text, f.Name) != f.Name {
+			return nil, fmt.Errorf("%w: a real value in a field name", errUnmaskable)
+		}
 		if strings.HasPrefix(f.Name, ":") {
+			if m.String(mask.Text, f.Value) != f.Value {
+				return nil, fmt.Errorf("%w: a real value in %s", errUnmaskable, f.Name)
+			}
 			continue
 		}
 		masked := m.String(mask.HeaderContext(f.Name), f.Value)
