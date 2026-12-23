@@ -6,8 +6,26 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-23
+
 ### Fixed
 
+- An internal IPv4 address written behind the NAT64 well-known prefix
+  (`64:ff9b::/96`) or as an IPv4-translated address (`::ffff:0:a.b.c.d`)
+  is judged by its IPv4 address, as a `CONNECT` literal and in a DNS
+  answer; before, it was judged as public IPv6 and allowed. Local-use
+  NAT64, 6to4, Teredo, `198.18.0.0/15`, `240.0.0.0/4` and `fec0::/10`
+  are refused.
+- An HTTP/2 request without a `:path`, or whose `:path` does not start
+  with `/` (`*` aside, on `OPTIONS`), is refused with `502` before any
+  swap, since a server may read an absolute `:path` as naming its own
+  host.
+- HTTP/1.1 response framing is read one way: the codings of every
+  `Transfer-Encoding` header as one list, and a response with both
+  `Transfer-Encoding` and `Content-Length`, more than one
+  `Content-Length`, or a `Transfer-Encoding` with no coding is refused.
+  Before, `chunked,` was read as not chunked while masking treated the
+  body as chunked, so a value split across chunks was not masked.
 - An HTTP/1.1 request line that a server could read differently from the
   proxy is refused with `502` before anything is sent: a method that is not
   a token, `HEAD` in another case, an empty target or one holding whitespace,
