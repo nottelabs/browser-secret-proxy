@@ -729,7 +729,13 @@ host.
   tabs may surround either value), a folded (obs-fold) header line, a
   header name that is not a token (`Name : value`), a control character
   other than a tab in a header value (`Host: allowed.test\v`), and a bare
-  CR or NUL in the request line or a header line. A chunked trailer
+  CR or NUL in the request line or a header line. So is a request line a
+  server could read with another method or version, which decide where the
+  response ends: a method that is not a token, `HEAD` in another case
+  (`head`, which a server may take for `HEAD` or for a method whose
+  response has a body), a target that is empty or holds whitespace or a
+  control character (`HEAD  /`), or a version other than `HTTP/1.1` or
+  `HTTP/1.0`. Other methods go as written (`patch`). A chunked trailer
   line like that closes the connection before anything is sent.
 - **Expired values are not used.** A value whose expiry has passed is not
   swapped.
@@ -923,7 +929,8 @@ How a masked response changes:
   HTTP/1.1 message or connection (`Content-Length`, `Transfer-Encoding`,
   `Content-Encoding`, `Connection`, `Keep-Alive`, `Trailer`, `Upgrade`), or
   in an HTTP/2 `content-length`, which are kept as they are; a real value in the HTTP/1.1 status line
-  outside its reason phrase; and, over HTTP/2, a field name with an
+  outside its reason phrase; a real value in a header or trailer name, or
+  in an HTTP/2 pseudo-header, which are not masked; and, over HTTP/2, a field name with an
   upper-case letter (malformed, RFC 9113 8.2.1). An HTTP/1.1 `101` to a
   request that did not ask to upgrade is refused the same way, with masking
   on or off: it would turn the rest of the connection into a raw stream,
@@ -992,7 +999,9 @@ How a masked response changes:
   messages under `grpc-encoding`, archives and other compressed files, PDF
   streams, or a body compressed twice under one coding. Masking sees only
   the compressed bytes.
-- Header and trailer names: only their values are masked.
+- Header and trailer names: only their values are masked. A response whose
+  header or trailer name holds a real value as it was recorded is refused;
+  this check does not detect a value whose case the server changed.
 - A value first recorded while a response is already open, such as a
   server-sent events stream or another long response: which values are
   masked, in the body and the trailers, is decided when the response head

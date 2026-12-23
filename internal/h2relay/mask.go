@@ -447,7 +447,7 @@ func (r *relay) onServerHeadersMasked(serverID uint32, ends bool, block []byte) 
 			var plan respPlan
 			fields, plan, err = maskResponseHead(fields, status, rs.method, ends, masker)
 			if err != nil {
-				return r.refuseResponse(s, rs, ends, err)
+				return r.refuseResponse(s, rs, ends, false, err)
 			}
 			r.mu.Lock()
 			rs.bodiless = plan.bodiless
@@ -459,7 +459,9 @@ func (r *relay) onServerHeadersMasked(serverID uint32, ends bool, block []byte) 
 		}
 	case masker != nil:
 		if fields, err = maskFields(fields, masker); err != nil {
-			return r.refuseResponse(s, rs, ends, err)
+			// After the final head these are trailers: the client already
+			// has a status, so the stream is reset instead.
+			return r.refuseResponse(s, rs, ends, rs.final, err)
 		}
 	}
 	if rs.pipe != nil && ends {
@@ -550,9 +552,14 @@ func (r *relay) writeClientHeaders(clientID uint32, fields []hpack.HeaderField, 
 }
 
 // refuseResponse answers a response that cannot be masked with a 502 of the
-// relay's own and resets the server's stream.
-func (r *relay) refuseResponse(s *stream, rs *respState, serverDone bool, cause error) error {
+// relay's own and resets the server's stream. When the client already got
+// the final head (refused trailers), a 502 can no longer replace it, so both
+// streams are reset as for a malformed response.
+func (r *relay) refuseResponse(s *stream, rs *respState, serverDone, headSent bool, cause error) error {
 	r.opts.Logger.Warn("refusing a response that cannot be masked", "stream", s.clientID, "reason", cause.Error())
+	if headSent {
+		return r.resetMalformed(s, rs, 0, serverDone)
+	}
 	r.mu.Lock()
 	r.endRespLocked(rs)
 	if !serverDone {
@@ -647,12 +654,19 @@ func maskResponseHead(fields []hpack.HeaderField, status, method string, ends bo
 
 // maskFields masks the values of every field but pseudo-headers and
 // content-length. It returns errUnmaskable when a stand-in would put a line
-// break or NUL into a value, or for a real value in content-length, which
-// frames the message and is kept as it is, as HTTP/1.1 does.
+// break or NUL into a value, for a real value in content-length, which
+// frames the message and is kept as it is, as HTTP/1.1 does, and for a real
+// value in a field name or a pseudo-header, which are not masked.
 func maskFields(fields []hpack.HeaderField, m *mask.Masker) ([]hpack.HeaderField, error) {
 	for i := range fields {
 		f := &fields[i]
+		if m.String(mask.Text, f.Name) != f.Name {
+			return nil, fmt.Errorf("%w: a real value in a field name", errUnmaskable)
+		}
 		if strings.HasPrefix(f.Name, ":") {
+			if m.String(mask.Text, f.Value) != f.Value {
+				return nil, fmt.Errorf("%w: a real value in %s", errUnmaskable, f.Name)
+			}
 			continue
 		}
 		masked := m.String(mask.HeaderContext(f.Name), f.Value)

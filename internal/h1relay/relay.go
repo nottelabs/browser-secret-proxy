@@ -275,7 +275,7 @@ func requests(ctx context.Context, br *bufio.Reader, head headTimer, server io.W
 		// split into the lines the server will see, or the request is
 		// refused: otherwise bytes swapped here as body could reach the
 		// server as another request, whose Host was never checked.
-		chunked, contentLength, err := framing(requestLine, parts[2], headers)
+		chunked, contentLength, err := framing(requestLine, parts, headers)
 		if err != nil {
 			return refuse(client, progress, sent, host, opts, fmt.Errorf("%w: %w", scope.ErrRefused, err))
 		}
@@ -399,7 +399,10 @@ func requests(ctx context.Context, br *bufio.Reader, head headTimer, server io.W
 		if swapped > 0 {
 			opts.Logger.Info("swapped stand-ins in a request", "host", host, "parts", swapped)
 		}
-		ex := &exchange{method: strings.ToUpper(parts[0]), upgrade: upgrade}
+		// The method as sent: checkRequestLine refused every other spelling
+		// of HEAD, the only method that changes how a response is framed
+		// (CONNECT is refused above), so the server reads it as the relay.
+		ex := &exchange{method: parts[0], upgrade: upgrade}
 		if upgrade {
 			ex.switching, ex.switched = true, make(chan bool, 1)
 		}
@@ -599,18 +602,23 @@ func websocketOnly(value string) bool {
 // framing checks a request head that a server could read differently from
 // the relay, and returns how its body is framed: chunked, or its
 // Content-Length (-1 when absent). It refuses, as RFC 9112 allows or
-// requires (2.2, 5, 6.1, 6.3): a bare CR or a NUL in any line, a folded
+// requires (2.2, 3, 5, 6.1, 6.3): a request line that checkRequestLine
+// refuses, a bare CR or a NUL in any line, a folded
 // (obs-fold) header line, a header name that is not a token (such as one
 // with a space before the colon), a control character other than HTAB in a
 // header value (RFC 9110 5.5), Transfer-Encoding with Content-Length,
 // Transfer-Encoding other than a single chunked or on a request that is not
 // HTTP/1.1, and more than one Content-Length or one that is not a decimal
 // number.
-func framing(requestLine, version string, headers []header) (chunked bool, contentLength int, err error) {
+func framing(requestLine string, parts []string, headers []header) (chunked bool, contentLength int, err error) {
 	contentLength = -1
 	if strings.ContainsAny(requestLine, "\r\x00") {
 		return false, 0, errors.New("a bare CR or NUL in the request line")
 	}
+	if err := checkRequestLine(parts); err != nil {
+		return false, 0, err
+	}
+	version := parts[2]
 	encodings, lengths := 0, 0
 	for _, h := range headers {
 		if err := checkRequestFieldLine(h.raw); err != nil {
@@ -641,6 +649,32 @@ func framing(requestLine, version string, headers []header) (chunked bool, conte
 		return false, 0, errors.New("more than one Content-Length")
 	}
 	return chunked, contentLength, nil
+}
+
+// checkRequestLine refuses a request line, split at its single spaces into
+// method, target and version, that a server could read with another method
+// or version than the relay, since both decide where the response ends: a
+// response to HEAD has no body, and an HTTP/0.9 or HTTP/2 server would
+// answer in another framing. A server may split the line on other
+// whitespace (RFC 9112 3), or match a method in any case although methods
+// are case-sensitive (RFC 9110 9.1). It refuses a method that is not a
+// token, HEAD in any other case than HEAD, a target that is empty or holds
+// whitespace or a control character, and a version other than HTTP/1.1 or
+// HTTP/1.0. Other methods go as written: fetch sends a method it does not
+// know (patch) in the case it was given.
+func checkRequestLine(parts []string) error {
+	method, target, version := parts[0], parts[1], parts[2]
+	switch {
+	case !isToken(method):
+		return errors.New("a method that is not a token")
+	case method != "HEAD" && strings.EqualFold(method, "HEAD"):
+		return errors.New("HEAD written in another case")
+	case target == "" || strings.ContainsFunc(target, func(r rune) bool { return r <= ' ' || r == 0x7f }):
+		return errors.New("an empty request target or whitespace in it")
+	case version != "HTTP/1.1" && version != "HTTP/1.0":
+		return errors.New("a version other than HTTP/1.1 or HTTP/1.0")
+	}
+	return nil
 }
 
 // checkFieldLine refuses a header or trailer line that a server could split

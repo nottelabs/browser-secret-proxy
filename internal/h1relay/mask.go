@@ -47,7 +47,7 @@ var responseFraming = map[string]bool{
 // unknown or stacked content-coding (in one list or several headers); a
 // transfer-coding other than chunked; a partial response (206); or a real
 // value in a framing header or in the status line outside its reason
-// phrase.
+// phrase; or a real value in a header name, which is not masked.
 func maskHead(head []byte, status int, method string, switched bool, length int64, m *mask.Masker) ([]byte, maskPlan, error) {
 	lines := splitLines(head)
 	var encodings, transferCodings []string
@@ -110,6 +110,9 @@ func maskHead(head []byte, status int, method string, switched bool, length int6
 	for _, line := range lines[1 : len(lines)-1] {
 		raw := strings.TrimRight(line, "\r\n")
 		name, value, _ := strings.Cut(raw, ":")
+		if realValueIn(name, m) {
+			return nil, p, fmt.Errorf("%w: a real value in a header name", errUnmaskable)
+		}
 		lower := strings.ToLower(name)
 		switch {
 		case lower == "content-encoding" && dropEncoding:
@@ -151,6 +154,15 @@ func maskStatusLine(line string, m *mask.Masker) (string, error) {
 		return "", fmt.Errorf("%w: a real value in the status line", errUnmaskable)
 	}
 	return masked + line[len(text):], nil
+}
+
+// realValueIn reports whether a header or trailer name holds a real value.
+// Names are kept as they are, since a stand-in could make one name another
+// field, so such a response is refused rather than masked. A server has no
+// reason to put a value in a name; when it does, it is reflecting input, or
+// the relay is reading bytes as a head that the server sent as a body.
+func realValueIn(name string, m *mask.Masker) bool {
+	return m.String(mask.Text, name) != name
 }
 
 func unsafeHeader(masked, original string) bool {
@@ -231,6 +243,9 @@ func copyMaskedBody(br *bufio.Reader, client io.Writer, plan maskPlan, m *mask.M
 				return fmt.Errorf("%w: trailer: %w", errUnmaskable, err)
 			}
 			name, value, _ := strings.Cut(raw, ":")
+			if realValueIn(name, m) {
+				return fmt.Errorf("%w: a real value in a trailer name", errUnmaskable)
+			}
 			masked := m.String(mask.HeaderContext(name), value)
 			if unsafeHeader(masked, value) {
 				return fmt.Errorf("%w: a stand-in cannot go into a trailer", errUnmaskable)
