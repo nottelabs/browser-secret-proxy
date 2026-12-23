@@ -18,6 +18,16 @@ All notable changes to this project are recorded here. The format follows
 - A real value in a response header or trailer name, HTTP/1.1 or HTTP/2, or
   in an HTTP/2 pseudo-header refuses the response. Names are not masked, so
   before, such a value reached the client.
+- Response masking matches each form of a real value in every character
+  encoding a browser decodes (UTF-16 in both byte orders and the legacy
+  encodings of the WHATWG Encoding Standard), and in UTF-32, whatever the
+  `Content-Type`, BOM or page says. Before, it matched only the UTF-8
+  bytes, so a destination that answered in UTF-16 (or wrote a non-ASCII
+  value in its legacy encoding, such as `windows-1252`) returned the real
+  value to the browser. A real value in UTF-16 or UTF-32 in a header gets
+  a `502`, as other values a stand-in cannot replace in a header. Masking
+  now holds back up to 24 bytes per character of the longest value in a
+  stream (it was 6).
 
 ## [0.1.0] - 2026-11-06
 

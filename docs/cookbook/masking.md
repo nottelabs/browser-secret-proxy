@@ -23,6 +23,9 @@ principal, the proxy replaces it with its stand-in:
 - as is, and in the escaped forms Go's encoders write: JSON, query and
   path escaping, HTML escaping, decimal and hexadecimal character
   references;
+- in every character encoding a browser decodes (UTF-16, `windows-1252`,
+  `Shift_JIS`, ...) and in UTF-32, whatever the response says its
+  encoding is;
 - for 13 to 19 digit card numbers, also grouped in fours (or 4-6-5 and
   4-6-4) with spaces or dashes;
 - across chunk and frame boundaries, without buffering whole bodies;

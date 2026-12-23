@@ -882,7 +882,16 @@ What is masked:
   references (`&#65;`) and as hexadecimal references in lower case (`&#x4a;`)
   or upper case (`&#X4A;`); and, for 13 to 19 digit card numbers, grouped in
   fours (or 4-6-5 and 4-6-4) with spaces or dashes. Other encoders often
-  escape differently: see [What masking misses](#what-masking-misses). Each
+  escape differently: see [What masking misses](#what-masking-misses);
+- each of those forms in every character encoding a browser decodes (UTF-16
+  in both byte orders, and the legacy encodings of the WHATWG Encoding
+  Standard, such as `windows-1252`, `Shift_JIS`, `GB18030` or `EUC-KR`), and
+  in UTF-32 in both byte orders, which browsers do not decode but whose
+  ASCII text an HTML page still shows. A form is matched in every encoding
+  whatever the response's `Content-Type`, BOM or `<meta charset>` says, since
+  a page can also name the encoding of what it loads. A character an
+  encoding cannot write is matched as a decimal reference (`&#8364;`), as
+  encoders that target HTML write it. Each
   form is replaced by the same form of the stand-in, so the response stays
   valid. Where the value has nothing to escape, so several forms look alike,
   the stand-in is escaped for where it lands, as the request side does:
@@ -892,9 +901,9 @@ What is masked:
 - values split across HTTP/1.1 chunks or HTTP/2 DATA frames. By default
   (`-mask-stream-window=fixed`) the proxy holds back a window of the last
   bytes of a body it has received: one byte fewer than the longest form of a
-  value on record, so about six bytes per character of the longest value,
-  since a character reference (`&#x73;`) takes up to six (149 bytes for a
-  25-character token). See below for what this does to streams, and for
+  value on record, so about 24 bytes per character of the longest value,
+  since a character reference (`&#x73;`) takes up to six characters, each
+  four bytes in UTF-32 (599 bytes for a 25-character token). See below for what this does to streams, and for
   `-mask-stream-window=minimal`.
 
 How a masked response changes:
@@ -995,6 +1004,19 @@ How a masked response changes:
   upper-case digits (`&#x4A;`); `%20` for a space with `!*'()` left as is
   (`encodeURIComponent`); `%7E` for `~` (`URLSearchParams`); `/` left as is
   with `%20` for a space (Python's `urllib.parse.quote`).
+- A value an encoding writes differently because of what comes before it:
+  in `ISO-2022-JP`, a value whose first or last character is not ASCII,
+  next to other Japanese text (the encoder then switches modes outside the
+  value), or a value with redundant mode switches inside it, which decode
+  to nothing.
+- A non-ASCII value with more than 256 spellings in a multibyte encoding
+  (many characters that `Big5`, `Shift_JIS` or `EUC-JP` each read from
+  two byte sequences): the spelling `x/text` writes and 256 others are
+  matched.
+- In UTF-16 text, a stand-in with a character above U+00FF can come out
+  garbled: an ASCII value is also found one byte off, in the other byte
+  order, and the stand-in is then written in that order. The real value
+  is still replaced.
 - Data compressed inside the body, which no `Content-Encoding` names: gRPC
   messages under `grpc-encoding`, archives and other compressed files, PDF
   streams, or a body compressed twice under one coding. Masking sees only

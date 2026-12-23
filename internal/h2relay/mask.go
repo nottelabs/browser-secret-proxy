@@ -653,8 +653,9 @@ func maskResponseHead(fields []hpack.HeaderField, status, method string, ends bo
 }
 
 // maskFields masks the values of every field but pseudo-headers and
-// content-length. It returns errUnmaskable when a stand-in would put a line
-// break or NUL into a value, for a real value in content-length, which
+// content-length. It returns errUnmaskable when a stand-in would put a
+// control character other than a tab into a value (a line break, NUL, or a
+// byte of a stand-in written in UTF-16), for a real value in content-length, which
 // frames the message and is kept as it is, as HTTP/1.1 does, and for a real
 // value in a field name or a pseudo-header, which are not masked.
 func maskFields(fields []hpack.HeaderField, m *mask.Masker) ([]hpack.HeaderField, error) {
@@ -675,7 +676,7 @@ func maskFields(fields []hpack.HeaderField, m *mask.Masker) ([]hpack.HeaderField
 			continue
 		case f.Name == "content-length":
 			return nil, fmt.Errorf("%w: a real value in content-length", errUnmaskable)
-		case strings.ContainsAny(masked, "\r\n\x00"):
+		case mask.HasControl(masked):
 			return nil, fmt.Errorf("%w: a stand-in cannot go into a header", errUnmaskable)
 		}
 		f.Value = masked

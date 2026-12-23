@@ -261,8 +261,9 @@ func openMaskedResponse(t *testing.T, h *harness, method string, extra ...hpack.
 	}
 	h.clientSend(Frame{Type: FrameHeaders, Flags: flags, Stream: 1, Payload: h.clientBlock(request(method, extra...)...)})
 	id := h.expect(h.toServer, "server", isType(FrameHeaders)).Stream
-	// Longer than what the masker holds back, so some of it is passed on.
-	h.serverSend(status(h, id, false, field(":status", "200")), data(id, "t="+realToken+strings.Repeat(" ", 512), false))
+	// Longer than what the masker holds back (599 bytes for this token: its
+	// hexadecimal references in UTF-32), so some of it is passed on.
+	h.serverSend(status(h, id, false, field(":status", "200")), data(id, "t="+realToken+strings.Repeat(" ", 800), false))
 	c := newClientView(h)
 	c.readHead(1)
 	deadline := time.Now().Add(waitFor)
