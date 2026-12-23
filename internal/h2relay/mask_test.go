@@ -639,10 +639,8 @@ func TestRealValueInAFieldNameIsRefused(t *testing.T) {
 		h.serverSend(Frame{Type: FrameHeaders, Flags: FlagEndHeaders | FlagEndStream, Stream: id,
 			Payload: h.serverBlock(field("x-"+realToken, "1"))})
 		resp := c.read(1, true)
-		for name := range resp.trailers {
-			if strings.Contains(name, realToken) {
-				t.Fatalf("client got trailer %q", name)
-			}
+		if !resp.resetSeen || len(resp.trailers) != 0 {
+			t.Fatalf("want the stream reset and no trailers, got reset %v, trailers %v", resp.resetSeen, resp.trailers)
 		}
 	})
 }

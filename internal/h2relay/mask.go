@@ -447,7 +447,7 @@ func (r *relay) onServerHeadersMasked(serverID uint32, ends bool, block []byte) 
 			var plan respPlan
 			fields, plan, err = maskResponseHead(fields, status, rs.method, ends, masker)
 			if err != nil {
-				return r.refuseResponse(s, rs, ends, err)
+				return r.refuseResponse(s, rs, ends, false, err)
 			}
 			r.mu.Lock()
 			rs.bodiless = plan.bodiless
@@ -459,7 +459,9 @@ func (r *relay) onServerHeadersMasked(serverID uint32, ends bool, block []byte) 
 		}
 	case masker != nil:
 		if fields, err = maskFields(fields, masker); err != nil {
-			return r.refuseResponse(s, rs, ends, err)
+			// After the final head these are trailers: the client already
+			// has a status, so the stream is reset instead.
+			return r.refuseResponse(s, rs, ends, rs.final, err)
 		}
 	}
 	if rs.pipe != nil && ends {
@@ -550,8 +552,9 @@ func (r *relay) writeClientHeaders(clientID uint32, fields []hpack.HeaderField, 
 }
 
 // refuseResponse answers a response that cannot be masked with a 502 of the
-// relay's own and resets the server's stream.
-func (r *relay) refuseResponse(s *stream, rs *respState, serverDone bool, cause error) error {
+// relay's own, or resets the client's stream when the client already got the
+// final head, and resets the server's stream.
+func (r *relay) refuseResponse(s *stream, rs *respState, serverDone, headSent bool, cause error) error {
 	r.opts.Logger.Warn("refusing a response that cannot be masked", "stream", s.clientID, "reason", cause.Error())
 	r.mu.Lock()
 	r.endRespLocked(rs)
@@ -562,7 +565,11 @@ func (r *relay) refuseResponse(s *stream, rs *respState, serverDone bool, cause 
 		r.forgetResetLocked(s)
 	}
 	r.mu.Unlock()
-	if err := r.writeClient(Frame{Type: FrameHeaders, Flags: FlagEndHeaders | FlagEndStream, Stream: s.clientID, Payload: badGatewayBlock}); err != nil {
+	answer := Frame{Type: FrameHeaders, Flags: FlagEndHeaders | FlagEndStream, Stream: s.clientID, Payload: badGatewayBlock}
+	if headSent {
+		answer = Frame{Type: FrameRSTStream, Stream: s.clientID, Payload: binary.BigEndian.AppendUint32(nil, errCodeInternal)}
+	}
+	if err := r.writeClient(answer); err != nil {
 		return err
 	}
 	if serverDone {
