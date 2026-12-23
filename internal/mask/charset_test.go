@@ -187,6 +187,8 @@ func TestValuesInEveryDecoderSpelling(t *testing.T) {
 		{"shift_jis", "passⅰword", "x pass\xfa\x40word y"},
 		{"shift_jis", "passⅰword", "x pass\xee\xefword y"},
 		{"euc-jp", "pass丂word", "x pass\x8f\xb0\xa1word y"},
+		{"big5", "passÊ\u0304word", "x pass\x88\x62word y"}, // one sequence, two characters
+		{"big5", "passê\u030cword", "x pass\x88\xa5word y"},
 	} {
 		m := New([]Pair{{Real: tc.real, StandIn: "tok_standin_demo"}})
 		if got := m.String(Text, tc.in); got != "x tok_standin_demo y" {

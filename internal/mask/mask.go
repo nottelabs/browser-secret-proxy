@@ -541,41 +541,61 @@ var multiByte = map[string]bool{"big5": true, "euc-jp": true, "euc-kr": true, "g
 // characters with two spellings each to reach it.
 const maxSpellings = 256
 
+// spellingTable holds what a multibyte charset's decoder reads as each
+// non-ASCII character, and the few sequences it reads as two characters
+// (Big5's 88 62 is Ê and U+0304), keyed by those two.
+type spellingTable struct {
+	one map[rune][][]byte
+	two map[string][][]byte
+}
+
 var (
 	spellingsOnce sync.Once
-	spellingsIn   map[string]map[rune][][]byte
+	spellingsIn   map[string]spellingTable
 )
 
 // spellings returns, for a charset in multiByte, every sequence of one or
 // two bytes (three for EUC-JP's JIS X 0212) that its decoder reads as one
-// non-ASCII character. GB18030's four-byte sequences are one for each
-// character, so its encoder writes them. The tables are built once, on
-// the first value that is not ASCII.
-func spellings(name string) map[rune][][]byte {
+// non-ASCII character, and every two-byte sequence it reads as two
+// characters whose first byte is not a character on its own. GB18030's
+// four-byte sequences are one for each character, so its encoder writes
+// them. The tables are built once, on the first value that is not ASCII.
+func spellings(name string) spellingTable {
 	spellingsOnce.Do(func() {
-		spellingsIn = map[string]map[rune][][]byte{}
+		spellingsIn = map[string]spellingTable{}
 		for n := range multiByte {
 			e, err := htmlindex.Get(n)
 			if err != nil {
 				panic("mask: unknown charset " + n)
 			}
-			d, t := e.NewDecoder(), map[rune][][]byte{}
-			try := func(b ...byte) {
-				s, err := d.Bytes(b)
-				if r, size := utf8.DecodeRune(s); err == nil && size == len(s) && r >= utf8.RuneSelf && r != utf8.RuneError {
-					t[r] = append(t[r], b)
+			d := e.NewDecoder()
+			t := spellingTable{one: map[rune][][]byte{}, two: map[string][][]byte{}}
+			// try records what b decodes to and reports whether that is
+			// one non-ASCII character.
+			try := func(pair bool, b ...byte) bool {
+				s, err := d.String(string(b))
+				if err != nil || !utf8.ValidString(s) || strings.ContainsRune(s, utf8.RuneError) {
+					return false
 				}
+				switch r, size := utf8.DecodeRuneInString(s); {
+				case size == len(s) && r >= utf8.RuneSelf:
+					t.one[r] = append(t.one[r], b)
+					return true
+				case pair && utf8.RuneCountInString(s) == 2:
+					t.two[s] = append(t.two[s], b)
+				}
+				return false
 			}
 			for a := 0x80; a <= 0xff; a++ {
-				try(byte(a))
+				lead := !try(false, byte(a))
 				for b := 0x40; b <= 0xff; b++ {
-					try(byte(a), byte(b))
+					try(lead, byte(a), byte(b))
 				}
 			}
 			if n == "euc-jp" {
 				for a := 0xa1; a <= 0xfe; a++ {
 					for b := 0xa1; b <= 0xfe; b++ {
-						try(0x8f, byte(a), byte(b))
+						try(false, 0x8f, byte(a), byte(b))
 					}
 				}
 			}
@@ -587,12 +607,15 @@ func spellings(name string) map[rune][][]byte {
 
 // spell lists the ways charset name can spell s, which is valid UTF-8, up
 // to maxSpellings: each non-ASCII character in every byte sequence the
-// decoder reads as it, or as enc writes it when there is none.
+// decoder reads as it, or as enc writes it when there is none, and each
+// pair of characters also in every sequence the decoder reads as both.
 func spell(name string, enc *encoding.Encoder, s []byte) [][]byte {
 	table := spellings(name)
-	var parts [][][]byte // the spellings of each character
-	for _, r := range string(s) {
-		alts := table[r]
+	// one[i] spells the character at rune i, two[i] it and the next one.
+	var one, two [][][]byte
+	runes := []rune(string(s))
+	for i, r := range runes {
+		alts := table.one[r]
 		if r < utf8.RuneSelf {
 			alts = [][]byte{{byte(r)}}
 		} else if len(alts) == 0 {
@@ -602,23 +625,36 @@ func spell(name string, enc *encoding.Encoder, s []byte) [][]byte {
 			}
 			alts = [][]byte{b}
 		}
-		parts = append(parts, alts)
+		one = append(one, alts)
+		var pair [][]byte
+		if i+1 < len(runes) {
+			pair = table.two[string(runes[i:i+2])]
+		}
+		two = append(two, pair)
 	}
 	var out [][]byte
 	buf := make([]byte, 0, 2*len(s))
 	var walk func(i int)
 	walk = func(i int) {
-		if i == len(parts) {
+		if i == len(one) {
 			out = append(out, append([]byte(nil), buf...))
 			return
 		}
 		n := len(buf)
-		for _, a := range parts[i] {
-			if len(out) == maxSpellings {
-				return
+		// A pair first: one[i] then holds a reference for a character the
+		// charset has no bytes for (U+0304 after Ê), which no decoder
+		// reads back, so under the cap the pair's own bytes go first.
+		for _, step := range []struct {
+			alts  [][]byte
+			width int
+		}{{two[i], 2}, {one[i], 1}} {
+			for _, a := range step.alts {
+				if len(out) == maxSpellings {
+					return
+				}
+				buf = append(buf[:n], a...)
+				walk(i + step.width)
 			}
-			buf = append(buf[:n], a...)
-			walk(i + 1)
 		}
 		buf = buf[:n]
 	}
