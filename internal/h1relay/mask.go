@@ -165,8 +165,11 @@ func realValueIn(name string, m *mask.Masker) bool {
 	return m.String(mask.Text, name) != name
 }
 
+// unsafeHeader reports whether masking put a control character other than
+// a tab into a header (a line break, NUL, or a byte of a stand-in written
+// in UTF-16), which a field value cannot hold.
 func unsafeHeader(masked, original string) bool {
-	return masked != original && strings.ContainsAny(masked, "\r\n\x00")
+	return masked != original && mask.HasControl(masked)
 }
 
 // splitLines splits a head into its lines, each with its line ending; the

@@ -5,12 +5,15 @@
 // Each real value is recognized in the forms a response is likely to carry
 // it in: as is, JSON-escaped (with and without HTML escaping), query- and
 // path-escaped, HTML-escaped, as decimal or hexadecimal character
-// references, and, for card numbers, grouped by spaces or dashes. Each form
-// is replaced by the same form of the stand-in, so the response stays valid
-// JSON, URL or HTML. Where several forms are the same text (a value with no
-// character to escape), the replacement is escaped for the Context it is
-// found in, as the request side escapes real values: a stand-in with a quote
-// goes into a JSON body JSON-escaped, into a Location header query-escaped.
+// references, and, for card numbers, grouped by spaces or dashes. Each of
+// those forms is also recognized in every character encoding a client may
+// decode the response in (see charsets), whatever the response says its
+// encoding is. Each form is replaced by the same form of the stand-in, so
+// the response stays valid JSON, URL or HTML. Where several forms are the
+// same text (a value with no character to escape), the replacement is
+// escaped for the Context it is found in, as the request side escapes real
+// values: a stand-in with a quote goes into a JSON body JSON-escaped, into a
+// Location header query-escaped.
 //
 // A Writer masks a stream with a bounded window. By default the window is
 // Fixed: it always holds back the last bytes it was given, as many as the
@@ -31,6 +34,12 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/htmlindex"
+	"golang.org/x/text/encoding/unicode/utf32"
 )
 
 // MinLength is the shortest real value that is masked. Shorter values (a
@@ -165,7 +174,9 @@ type form struct {
 
 // Masker replaces real values with stand-ins. A nil Masker masks nothing.
 type Masker struct {
-	byFirst    [256][]form // by first byte, longest first
+	byFirst    [256][]form       // by first byte, longest first
+	byPrefix   map[uint32][]form // by first four bytes, longest first
+	short      [256][]form       // forms under four bytes, by first byte
 	maxLen     int
 	sameLength [numContexts]bool
 	forms      int
@@ -182,7 +193,7 @@ func New(pairs []Pair) *Masker {
 		}
 		return sorted[i].StandIn < sorted[j].StandIn
 	})
-	m := &Masker{sameLength: [numContexts]bool{true, true, true, true}}
+	m := &Masker{sameLength: [numContexts]bool{true, true, true, true}, byPrefix: map[uint32][]form{}}
 	seen := map[string]bool{}
 	for _, p := range sorted {
 		if len(p.Real) < MinLength || p.Real == p.StandIn {
@@ -194,6 +205,11 @@ func New(pairs []Pair) *Masker {
 			}
 			seen[string(f.from)] = true
 			m.byFirst[f.from[0]] = append(m.byFirst[f.from[0]], f)
+			if len(f.from) < 4 {
+				m.short[f.from[0]] = append(m.short[f.from[0]], f)
+			} else {
+				m.byPrefix[prefix(f.from)] = append(m.byPrefix[prefix(f.from)], f)
+			}
 			m.maxLen = max(m.maxLen, len(f.from))
 			for c := range f.to {
 				m.sameLength[c] = m.sameLength[c] && len(f.from) == len(f.to[c])
@@ -204,11 +220,41 @@ func New(pairs []Pair) *Masker {
 	if m.forms == 0 {
 		return nil
 	}
-	for i := range m.byFirst {
-		list := m.byFirst[i]
+	longestFirst := func(list []form) {
 		sort.SliceStable(list, func(a, b int) bool { return len(list[a].from) > len(list[b].from) })
 	}
+	for i := range m.byFirst {
+		longestFirst(m.byFirst[i])
+	}
+	for _, list := range m.byPrefix {
+		longestFirst(list)
+	}
+	for i := range m.short {
+		longestFirst(m.short[i])
+	}
 	return m
+}
+
+// prefix is the first four bytes of b, which has at least four. Nearly
+// every form has (a value is at least MinLength bytes in UTF-8, but three
+// half-width katakana are three bytes in Shift_JIS); shorter ones are in
+// short. Big-endian UTF-16 and UTF-32 forms all begin with a NUL, as runs
+// of binary content do, so one byte would not tell them apart.
+func prefix(b []byte) uint32 {
+	return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
+}
+
+// HasControl reports whether s holds a control character other than a tab,
+// which a header field value cannot hold. A stand-in written in UTF-16 or
+// UTF-32 for a value found that way in a header has one, unless every
+// character of it is one whose code units have no control byte.
+func HasControl(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if b := s[i]; b < 0x20 && b != '\t' || b == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 func (f form) unchanged() bool {
@@ -261,20 +307,33 @@ func (m *Masker) String(c Context, s string) string {
 func (m *Masker) scan(out, buf []byte, c Context, end int, final bool) ([]byte, int) {
 	i, last := 0, 0
 	for i < end {
+		// Candidates longest first: the forms of four bytes or more that
+		// share buf's next four bytes, then the shorter ones.
+		if len(m.byFirst[buf[i]]) == 0 {
+			i++
+			continue
+		}
+		lists := [2][]form{m.byFirst[buf[i]]}
+		if len(buf)-i >= 4 {
+			lists = [2][]form{m.byPrefix[prefix(buf[i:])], m.short[buf[i]]}
+		}
 		matched := false
-		for _, f := range m.byFirst[buf[i]] {
-			if len(buf)-i >= len(f.from) {
-				if bytes.Equal(buf[i:i+len(f.from)], f.from) {
-					out = append(out, buf[last:i]...)
-					out = append(out, f.to[c]...)
-					i += len(f.from)
-					last = i
-					matched = true
-					break
+	candidates:
+		for _, list := range lists {
+			for _, f := range list {
+				if len(buf)-i >= len(f.from) {
+					if bytes.Equal(buf[i:i+len(f.from)], f.from) {
+						out = append(out, buf[last:i]...)
+						out = append(out, f.to[c]...)
+						i += len(f.from)
+						last = i
+						matched = true
+						break candidates
+					}
+				} else if !final && bytes.HasPrefix(f.from, buf[i:]) {
+					// A longer form may still match; it wins over shorter ones.
+					return append(out, buf[last:i]...), i
 				}
-			} else if !final && bytes.HasPrefix(f.from, buf[i:]) {
-				// A longer form may still match; it wins over shorter ones.
-				return append(out, buf[last:i]...), i
 			}
 		}
 		if !matched {
@@ -389,7 +448,191 @@ func forms(real, standIn string) []form {
 			out = append(out, f)
 		}
 	}
+	return inCharsets(out)
+}
+
+// charsetNames are the character encodings of the WHATWG Encoding Standard,
+// which browsers decode, other than UTF-8 and "replacement" (which decodes
+// any content to one U+FFFD).
+var charsetNames = []string{
+	"ibm866", "iso-8859-2", "iso-8859-3", "iso-8859-4", "iso-8859-5", "iso-8859-6", "iso-8859-7",
+	"iso-8859-8", "iso-8859-8-i", "iso-8859-10", "iso-8859-13", "iso-8859-14", "iso-8859-15",
+	"iso-8859-16", "koi8-r", "koi8-u", "macintosh", "windows-874", "windows-1250", "windows-1251",
+	"windows-1252", "windows-1253", "windows-1254", "windows-1255", "windows-1256", "windows-1257",
+	"windows-1258", "x-mac-cyrillic", "gbk", "gb18030", "big5", "euc-jp", "iso-2022-jp", "shift_jis",
+	"euc-kr", "utf-16be", "utf-16le", "x-user-defined",
+}
+
+// charsets are the encodings a response may carry a value in besides UTF-8,
+// whatever its Content-Type says: a BOM overrides the header, a page can
+// name the encoding of what it loads (a script's charset attribute), and a
+// client can decode bytes in any encoding it likes. UTF-32 is not a
+// browser encoding, but an HTML parser drops the NULs of ASCII text in
+// UTF-32 (or UTF-16) read as UTF-8 or windows-1252, so the text shows.
+var charsets = func() []encoding.Encoding {
+	out := make([]encoding.Encoding, 0, len(charsetNames)+2)
+	for _, name := range charsetNames {
+		e, err := htmlindex.Get(name)
+		if err != nil {
+			panic("mask: unknown charset " + name)
+		}
+		out = append(out, e)
+	}
+	return append(out, utf32.UTF32(utf32.LittleEndian, utf32.IgnoreBOM), utf32.UTF32(utf32.BigEndian, utf32.IgnoreBOM))
+}()
+
+// inCharsets adds to fs each of its forms as written in every charset
+// where it is other bytes than in UTF-8. A character a charset cannot
+// write is written as a decimal character reference, as encoders that
+// target HTML do (Python's xmlcharrefreplace): a real value in a legacy
+// page is matched that way too, and a stand-in that does not fit the
+// charset still replaces the value whole. In a multibyte charset, a value
+// is matched in every spelling the decoder reads (see spell).
+func inCharsets(fs []form) []form {
+	out := fs
+	for i, cs := range charsets {
+		plain, escaped := cs.NewEncoder(), encoding.HTMLEscapeUnsupported(cs.NewEncoder())
+		multi := i < len(charsetNames) && multiByte[charsetNames[i]]
+		for _, f := range fs {
+			if multi && ascii(f.from) {
+				continue // the same bytes as in UTF-8
+			}
+			var froms [][]byte
+			from, err := plain.Bytes(f.from)
+			if err != nil {
+				from, err = escaped.Bytes(f.from)
+			}
+			if err == nil {
+				froms = append(froms, from)
+			}
+			if multi && utf8.Valid(f.from) {
+				// After the encoder's own spelling, so the cap never drops it.
+				froms = append(froms, spell(charsetNames[i], escaped, f.from)...)
+			}
+			var to [numContexts][]byte
+			for c := range f.to {
+				b, err := escaped.Bytes(f.to[c])
+				if err != nil {
+					// Invalid UTF-8 in the stand-in: what the charset can
+					// write of it, never the real value.
+					b = []byte("?")
+				}
+				to[c] = b
+			}
+			for _, from := range froms {
+				if !bytes.Equal(from, f.from) {
+					out = append(out, form{from: from, to: to})
+				}
+			}
+		}
+	}
 	return out
+}
+
+// multiByte are the charsets whose decoders read some characters from
+// more than one byte sequence (Big5's and Shift_JIS's duplicates, EUC-JP's
+// JIS X 0212 characters), and whose encoder here does not always write
+// what other encoders do: x/text writes 港 as FD BB in Big5, where Python,
+// CP950 and the Encoding Standard write B4 E4. Both decode to 港.
+var multiByte = map[string]bool{"big5": true, "euc-jp": true, "euc-kr": true, "gb18030": true, "gbk": true, "shift_jis": true}
+
+// maxSpellings bounds the spellings of one form in one charset, besides
+// the encoder's own, which is always matched. A value needs many
+// characters with two spellings each to reach it.
+const maxSpellings = 256
+
+var (
+	spellingsOnce sync.Once
+	spellingsIn   map[string]map[rune][][]byte
+)
+
+// spellings returns, for a charset in multiByte, every sequence of one or
+// two bytes (three for EUC-JP's JIS X 0212) that its decoder reads as one
+// non-ASCII character. GB18030's four-byte sequences are one for each
+// character, so its encoder writes them. The tables are built once, on
+// the first value that is not ASCII.
+func spellings(name string) map[rune][][]byte {
+	spellingsOnce.Do(func() {
+		spellingsIn = map[string]map[rune][][]byte{}
+		for n := range multiByte {
+			e, err := htmlindex.Get(n)
+			if err != nil {
+				panic("mask: unknown charset " + n)
+			}
+			d, t := e.NewDecoder(), map[rune][][]byte{}
+			try := func(b ...byte) {
+				s, err := d.Bytes(b)
+				if r, size := utf8.DecodeRune(s); err == nil && size == len(s) && r >= utf8.RuneSelf && r != utf8.RuneError {
+					t[r] = append(t[r], b)
+				}
+			}
+			for a := 0x80; a <= 0xff; a++ {
+				try(byte(a))
+				for b := 0x40; b <= 0xff; b++ {
+					try(byte(a), byte(b))
+				}
+			}
+			if n == "euc-jp" {
+				for a := 0xa1; a <= 0xfe; a++ {
+					for b := 0xa1; b <= 0xfe; b++ {
+						try(0x8f, byte(a), byte(b))
+					}
+				}
+			}
+			spellingsIn[n] = t
+		}
+	})
+	return spellingsIn[name]
+}
+
+// spell lists the ways charset name can spell s, which is valid UTF-8, up
+// to maxSpellings: each non-ASCII character in every byte sequence the
+// decoder reads as it, or as enc writes it when there is none.
+func spell(name string, enc *encoding.Encoder, s []byte) [][]byte {
+	table := spellings(name)
+	var parts [][][]byte // the spellings of each character
+	for _, r := range string(s) {
+		alts := table[r]
+		if r < utf8.RuneSelf {
+			alts = [][]byte{{byte(r)}}
+		} else if len(alts) == 0 {
+			b, err := enc.Bytes([]byte(string(r)))
+			if err != nil {
+				return nil
+			}
+			alts = [][]byte{b}
+		}
+		parts = append(parts, alts)
+	}
+	var out [][]byte
+	buf := make([]byte, 0, 2*len(s))
+	var walk func(i int)
+	walk = func(i int) {
+		if i == len(parts) {
+			out = append(out, append([]byte(nil), buf...))
+			return
+		}
+		n := len(buf)
+		for _, a := range parts[i] {
+			if len(out) == maxSpellings {
+				return
+			}
+			buf = append(buf[:n], a...)
+			walk(i + 1)
+		}
+		buf = buf[:n]
+	}
+	walk(0)
+	return out
+}
+
+func ascii(b []byte) bool {
+	for _, c := range b {
+		if c >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 func digitsOnly(s string) bool {
